@@ -13,7 +13,7 @@ RUN git clone --depth 1 --single-branch --branch 2.0.2 \
         https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-ytdlp-pot-provider \
     && cd /opt/bgutil-ytdlp-pot-provider/server \
     && npm ci \
-    && npm audit fix \
+    && npm audit fix --audit-level=high \
     && npx tsc
 
 COPY backend /app/backend
