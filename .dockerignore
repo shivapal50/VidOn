@@ -1,0 +1,11 @@
+.git
+.venv
+**/__pycache__
+backend/.env
+backend/YouTube-cookies.txt
+backend/.venv
+downloads
+frontend/node_modules
+frontend/dist
+frontend/.env.local
+frontend/.env.*.local

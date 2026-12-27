@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: vidon-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: VIDON_DOWNLOADS_DIR
+        value: /tmp/vidon-downloads

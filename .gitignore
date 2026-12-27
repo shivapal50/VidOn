@@ -1,0 +1,16 @@
+/.env
+/.env.*
+!/.env.example
+**/.env
+**/.env.*
+!**/.env.example
+backend/.env
+backend/YouTube-cookies.txt
+backend/.venv/
+backend/__pycache__/
+downloads/
+.vscode/
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+frontend/.env.*.local
