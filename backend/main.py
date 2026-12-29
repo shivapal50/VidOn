@@ -128,7 +128,7 @@ def enforce_youtube_cooldown(ip: str):
             retry_after = max(1, int(expires_at - now))
             raise HTTPException(
                 429,
-                "YouTube temporarily blocked a media request. Downloads from this IP are paused for about an hour. Wait, then retry; if it continues, check the configured YouTube cookies and playback-token provider.",
+                "YouTube temporarily blocked requests from this server. Downloads from this IP are paused for about an hour; wait for the cooldown or use a supported source.",
                 headers={"Retry-After": str(retry_after)},
             )
         cooldowns.pop(ip, None)
@@ -266,12 +266,11 @@ def apply_format(options: dict[str, Any], quality: str) -> Path | None:
 
 def download_error_message(error: Exception, *, youtube: bool = False) -> str:
     message = str(error)
-    if youtube and "HTTP Error 403" in message:
+    if youtube and is_youtube_access_blocked(error):
         return (
-            "YouTube temporarily refused the media request (HTTP 403). This can be caused by a temporary "
-            "block, expired server-side cookies, or a playback-token issue. Downloads from this IP are "
-            "paused for one hour; wait, then retry. If it continues, refresh the backend's YouTube cookies "
-            "and check that its playback-token provider is running."
+            "YouTube rejected this request from the hosted backend as a bot or with HTTP 403. This is a "
+            "provider-side access restriction, and retrying this job will not fix it. Wait for the temporary "
+            "cooldown or use a supported source."
         )
     if "failed to decrypt with dpapi" in message.lower():
         return (
@@ -281,6 +280,15 @@ def download_error_message(error: Exception, *, youtube: bool = False) -> str:
             "YTDLP_COOKIES_FROM_BROWSER, and restart the backend. Keep the cookie file private."
         )
     return message
+
+
+def is_youtube_access_blocked(error: Exception) -> bool:
+    message = str(error).lower()
+    return (
+        "http error 403" in message
+        or "sign in to confirm" in message
+        or "not a bot" in message
+    )
 
 
 class CloudResolveRequest(BaseModel):
@@ -464,7 +472,7 @@ def playlist(req: PlaylistRequest, request: Request):
         with YoutubeDL({"extract_flat": "in_playlist", "quiet": True, "noplaylist": False}) as ydl:
             info = ydl.extract_info(req.url, download=False)
     except Exception as exc:
-        if "HTTP Error 403" in str(exc):
+        if is_youtube_access_blocked(exc):
             set_youtube_cooldown(client_ip(request))
             raise HTTPException(502, download_error_message(exc, youtube=True))
         raise HTTPException(502, f"Could not load the YouTube playlist: {exc}")
@@ -491,7 +499,8 @@ def run(job_id: str, job: dict, req: DownloadRequest, ip: str):
         if cooling_down:
             state.update(
                 status="Failed",
-                error="A previous YouTube request was temporarily blocked (HTTP 403). Wait one hour before retrying this IP.",
+                error="A previous YouTube request was blocked by the provider. Wait for the one-hour cooldown before trying again.",
+                retryable=False,
             )
             continue
 
@@ -528,9 +537,14 @@ def run(job_id: str, job: dict, req: DownloadRequest, ip: str):
             job_files[(job_id, video.id)] = candidates[0]
             state.update(status="Done", percent=100)
         except Exception as e:
-            if "HTTP Error 403" in str(e):
+            blocked = is_youtube_access_blocked(e)
+            if blocked:
                 set_youtube_cooldown(ip)
-            state.update(status="Failed", error=download_error_message(e, youtube=True))
+            state.update(
+                status="Failed",
+                error=download_error_message(e, youtube=True),
+                retryable=not blocked,
+            )
         finally:
             remove_cookie_copy(cookie_copy)
     job["finished"] = True
@@ -602,9 +616,14 @@ def run_social_download(job_id: str, raw_url: str, ip: str, quality: str | None 
         job_files[(job_id, "media")] = media_file.resolve()
         job["videos"]["media"].update(status="Done", percent=100)
     except Exception as exc:
-        if quality and "HTTP Error 403" in str(exc):
+        youtube_blocked = quality is not None and is_youtube_access_blocked(exc)
+        if youtube_blocked:
             set_youtube_cooldown(ip)
-        job["videos"]["media"].update(status="Failed", error=download_error_message(exc, youtube=quality is not None))
+        job["videos"]["media"].update(
+            status="Failed",
+            error=download_error_message(exc, youtube=quality is not None),
+            retryable=not youtube_blocked,
+        )
     finally:
         remove_cookie_copy(cookie_copy)
         job["finished"] = True
@@ -653,6 +672,7 @@ def social_download(req: SocialDownloadRequest, request: Request):
 def youtube_download(req: YoutubeRequest, request: Request):
     ip = client_ip(request)
     enforce_request_limit(ip)
+    enforce_youtube_cooldown(ip)
     raw_url = str(req.url)
     if (urlparse(raw_url).hostname or "") not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}:
         raise HTTPException(400, "Paste a YouTube video link.")

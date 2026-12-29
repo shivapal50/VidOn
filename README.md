@@ -34,13 +34,13 @@ If YouTube requires authentication or returns an age-restricted/bot-check error:
 2. Put the file in `backend/` or anywhere accessible by the backend.
 3. Set `YTDLP_COOKIES_FILE=backend/cookies.txt` in `backend/.env`, using a path relative to `backend/` or an absolute path.
 
-On Render, add the file as a Secret File named `YouTube-cookies.txt` and set `YTDLP_COOKIES_FILE=/etc/secrets/YouTube-cookies.txt`. Render Secret Files are read-only; the backend copies the file to a temporary writable location for yt-dlp.
+Do not install a personal cookie file on the public Render service: its download API is unauthenticated, so all visitors would make requests using the same signed-in account. Render may still be blocked by YouTube even when cookies are configured. Keep personal cookies local and private.
 
 Alternatively, set `YTDLP_COOKIES_FROM_BROWSER=brave`, `chrome`, `edge`, `firefox`, or another supported browser. Close the browser first on Windows and run the backend under the same Windows account. If yt-dlp reports `Failed to decrypt with DPAPI`, export YouTube cookies in Netscape `cookies.txt` format, set `YTDLP_COOKIES_FILE=YouTube-cookies.txt` (relative to `backend/`), and clear `YTDLP_COOKIES_FROM_BROWSER`. Restart the backend after changing `.env`. Cookie files contain login credentials; keep them private and do not commit them or `.env`.
 
 ### YouTube HTTP 403 (PO-token provider)
 
-If yt-dlp reports `HTTP Error 403: Forbidden` while downloading public YouTube videos, install and run the recommended [bgutil PO-token provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider). The backend selects YouTube's `mweb` client for downloads so the provider can supply its required playback token. This may help with YouTube's token enforcement, but does not guarantee a fix for IP restrictions or other provider-side blocks.
+If yt-dlp reports `HTTP Error 403: Forbidden` or YouTube's bot-check while downloading public videos, the hosted service may be blocked by YouTube's provider-side or IP restrictions. VidOn reports this as a non-retryable job failure and applies a temporary per-IP cooldown; repeated retries will not bypass the block. The hosted backend cannot guarantee YouTube downloads. Use only supported sources and content you are authorized to access.
 
 Install the matching plugin into the backend virtual environment:
 
@@ -59,7 +59,7 @@ npx tsc
 node build\main.js
 ```
 
-The server listens on localhost port 4416 by default. Keep it bound to localhost; it is unauthenticated. The provider's current transitive dependency tree still reports four moderate FTP/proxy advisories after `npm audit fix`, so do not expose this service to other machines. Restart the backend after installing the plugin. If 403s continue, check whether YouTube is restricting the server's IP and whether the configured cookies are still valid. Never share cookie files.
+The server listens on localhost port 4416 by default. Keep it bound to localhost; it is unauthenticated. The provider's current transitive dependency tree still reports four moderate FTP/proxy advisories after `npm audit fix`, so do not expose this service to other machines. Restart the backend after installing the plugin. The local provider does not guarantee that YouTube will allow requests, and cookie files must remain private.
 
 ### Public deployment (Vercel + Render)
 
