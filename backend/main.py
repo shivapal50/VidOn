@@ -2,6 +2,9 @@ import os
 import threading
 import time
 import uuid
+import logging
+import shutil
+import tempfile
 import requests
 import re
 import json
@@ -22,6 +25,8 @@ from pydantic import BaseModel, HttpUrl
 from yt_dlp import YoutubeDL
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
+
+logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -211,11 +216,21 @@ class YoutubeRequest(BaseModel):
     quality: str = "best"  # "best", "1080", "720" or "mp3"
 
 
-def apply_format(options: dict[str, Any], quality: str):
+def remove_cookie_copy(cookie_copy: Path | None):
+    if cookie_copy is None:
+        return
+    try:
+        cookie_copy.unlink(missing_ok=True)
+    except OSError:
+        logger.exception("Could not remove temporary YouTube cookie copy")
+
+
+def apply_format(options: dict[str, Any], quality: str) -> Path | None:
     options["extractor_args"] = {"youtube": {"player_client": ["mweb"]}}
 
     cookie_file = os.getenv("YTDLP_COOKIES_FILE", "").strip()
     cookie_browser = os.getenv("YTDLP_COOKIES_FROM_BROWSER", "").strip()
+    cookie_copy = None
     if cookie_file:
         cookie_path = Path(cookie_file).expanduser()
         if not cookie_path.is_absolute():
@@ -225,7 +240,15 @@ def apply_format(options: dict[str, Any], quality: str):
                 f"YTDLP_COOKIES_FILE not found: {cookie_path}. "
                 "Export a Netscape cookies.txt file or remove YTDLP_COOKIES_FILE."
             )
-        options["cookiefile"] = str(cookie_path)
+        fd, temp_cookie_path = tempfile.mkstemp(prefix="vidon-ytdlp-cookies-", suffix=".txt")
+        os.close(fd)
+        cookie_copy = Path(temp_cookie_path)
+        try:
+            shutil.copyfile(cookie_path, cookie_copy)
+        except OSError:
+            remove_cookie_copy(cookie_copy)
+            raise
+        options["cookiefile"] = str(cookie_copy)
     elif cookie_browser:
         browser_spec = tuple(cookie_browser.split(":"))
         options["cookiesfrombrowser"] = browser_spec
@@ -238,6 +261,7 @@ def apply_format(options: dict[str, Any], quality: str):
         limit = f"[height<={int(quality)}]" if quality != "best" else ""
         options["format"] = f"bv*{limit}+ba/b{limit}"
         options["merge_output_format"] = "mkv"
+    return cookie_copy
 
 
 def download_error_message(error: Exception, *, youtube: bool = False) -> str:
@@ -484,9 +508,10 @@ def run(job_id: str, job: dict, req: DownloadRequest, ip: str):
             "outtmpl": str(folder / f"{video.index:03d} - %(title).150B [%(height)sp].%(ext)s"),
             "progress_hooks": [hook], "noplaylist": True, "quiet": True, "retries": 10,
         }
+        cookie_copy: Path | None = None
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            apply_format(options, req.quality)
+            cookie_copy = apply_format(options, req.quality)
             state["status"] = "Starting"
             with YoutubeDL(options) as ydl:
                 ydl.download([f"https://www.youtube.com/watch?v={video.id}"])
@@ -506,6 +531,8 @@ def run(job_id: str, job: dict, req: DownloadRequest, ip: str):
             if "HTTP Error 403" in str(e):
                 set_youtube_cooldown(ip)
             state.update(status="Failed", error=download_error_message(e, youtube=True))
+        finally:
+            remove_cookie_copy(cookie_copy)
     job["finished"] = True
     job["finished_at"] = time.time()
     with job_lock:
@@ -539,10 +566,11 @@ def run_social_download(job_id: str, raw_url: str, ip: str, quality: str | None 
         "progress_hooks": [hook],
         "restrictfilenames": True,
     }
+    cookie_copy: Path | None = None
     try:
         folder.mkdir(parents=True, exist_ok=True)
         if quality:
-            apply_format(options, quality)
+            cookie_copy = apply_format(options, quality)
         job["videos"]["media"].update(status="Checking public link", percent=0)
         download_url = raw_url
         host = (urlparse(raw_url).hostname or "").lower()
@@ -578,6 +606,7 @@ def run_social_download(job_id: str, raw_url: str, ip: str, quality: str | None 
             set_youtube_cooldown(ip)
         job["videos"]["media"].update(status="Failed", error=download_error_message(exc, youtube=quality is not None))
     finally:
+        remove_cookie_copy(cookie_copy)
         job["finished"] = True
         job["finished_at"] = time.time()
         with job_lock:

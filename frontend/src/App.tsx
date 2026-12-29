@@ -72,7 +72,7 @@ function BrandIcon({ source }: { source: string }) {
 }
 
 type Saved = { source: string; url: string; playlist?: boolean };
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? "" : "https://vidon-api.onrender.com")).replace(/\/+$/, "");
 const apiUrl = (path: string) => `${API_BASE_URL}${path}`;
 
 function load<T>(key: string, fallback: T): T {
